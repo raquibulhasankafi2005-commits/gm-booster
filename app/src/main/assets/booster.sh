@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # Runs as adb shell. Accepts only fixed commands written by the app.
 D=/sdcard/Android/data/com.rhk.booster/files
-S=/data/local/tmp/booster_state
+S=/data/local/tmp/booster_state2
 P=/data/local/tmp/booster_pid
 old=$(cat $P 2>/dev/null)
 [ -n "$old" ] && grep -q booster.sh /proc/$old/cmdline 2>/dev/null && kill $old
@@ -22,18 +22,22 @@ while true; do
       case "$action" in
         overlay)
           appops set com.rhk.booster SYSTEM_ALERT_WINDOW allow
-          echo "Overlay permission granted" ;;
+          echo "Overlay command sent" ;;
         boost)
-          [ -f $S ] || { settings get system peak_refresh_rate; settings get system min_refresh_rate; } > $S
+          if [ ! -f $S ]; then
+            peak=$(settings get system peak_refresh_rate)
+            min=$(settings get system min_refresh_rate)
+            printf '%s\n%s\n' "$peak" "$min" > $S
+          fi
           put peak_refresh_rate "$hz"
           put min_refresh_rate "$hz"
           cmd power set-fixed-performance-mode-enabled true
           cmd game mode performance "$pkg"
           am kill-all
-          echo "BOOST done" ;;
+          echo "BOOST finished" ;;
         thermal)
           cmd thermalservice override-status 0
-          echo "Thermal override ON" ;;
+          echo "Thermal command sent" ;;
         restore)
           if [ -f $S ]; then
             { read -r peak; read -r min; } < $S
@@ -46,7 +50,8 @@ while true; do
           cmd game mode standard "$pkg"
           echo "Restored" ;;
       esac
-    } > $D/log 2>&1
+    } 2>&1 | cat > $D/log
+    grep -qiE 'failure|exception|error' $D/log && echo "WARNING: some commands FAILED" >> $D/log
   fi
   if [ -f $D/fps_on ]; then
     read -r game < $D/fps_on
