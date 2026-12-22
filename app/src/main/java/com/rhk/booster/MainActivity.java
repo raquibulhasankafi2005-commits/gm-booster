@@ -1,15 +1,14 @@
 package com.rhk.booster;
 
 import android.app.*;
+
 import android.content.*;
 import android.content.pm.*;
 import android.os.Bundle;
 import android.view.Display;
 import android.widget.*;
 import java.io.*;
-import java.lang.reflect.Method;
 import java.util.*;
-import rikka.shizuku.Shizuku;
 
 public class MainActivity extends Activity {
     private TextView log;
@@ -30,10 +29,11 @@ public class MainActivity extends Activity {
         head.addView(label("iQOO / vivo  •  RHK TECH", 13, 0xCCFFFFFF));
         root.addView(head, space(8));
 
-        button(root, "🔑  Shizuku Permission", 0xFF1B2030, 0xFF1B2030, () -> { if (ready()) say("Shizuku ready"); });
+        button(root, "🔑  Copy ADB Command", 0xFF1B2030, 0xFF1B2030, this::copyCommand);
         button(root, "🎮  Select Game", 0xFF1B2030, 0xFF1B2030, this::pickGame);
         button(root, "🚀  BOOST + LAUNCH", 0xFF7C3AED, 0xFF2563EB, this::boost);
         button(root, "🔥  Thermal OFF (risk)", 0xFFB45309, 0xFFDC2626, this::thermalOff);
+        button(root, "📊  FPS Overlay ON / OFF", 0xFF047857, 0xFF0D9488, this::toggleFps);
         button(root, "♻️  Restore Normal", 0xFF1B2030, 0xFF1B2030, this::restore);
 
         log = label("Game: " + prefs.getString("game", "none") + "\n", 12, 0xFF7DD3FC);
@@ -47,7 +47,7 @@ public class MainActivity extends Activity {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW,
                     android.net.Uri.parse("https://www.youtube.com/@rhk_tech?sub_confirmation=1")));
-            } catch (ActivityNotFoundException e) { say("Browser ba YouTube paoa jay ni"); }
+            } catch (ActivityNotFoundException e) { say("No browser or YouTube app found"); }
         });
 
         ScrollView sv = new ScrollView(this);
@@ -55,6 +55,7 @@ public class MainActivity extends Activity {
         sv.setBackgroundColor(0xFF0A0C12);
         sv.addView(root);
         setContentView(sv);
+        installScript();
     }
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
@@ -93,35 +94,43 @@ public class MainActivity extends Activity {
 
     private void say(String s) { runOnUiThread(() -> log.append(s + "\n")); }
 
+    private File file(String name) { return new File(getExternalFilesDir(null), name); }
+
+    private void write(String name, String text) {
+        try (FileWriter w = new FileWriter(file(name))) { w.write(text); }
+        catch (IOException e) { say("Error: " + e); }
+    }
+
+    private void installScript() {
+        try (InputStream in = getAssets().open("booster.sh");
+             OutputStream out = new FileOutputStream(file("booster.sh"))) {
+            byte[] buf = new byte[4096];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+        } catch (IOException e) { say("Error: " + e); }
+    }
+
+    private void copyCommand() {
+        String c = "adb shell \"nohup setsid sh " + "/sdcard/Android/data/" + getPackageName()
+            + "/files/booster.sh >/dev/null 2>&1 &\"";
+        ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+            .setPrimaryClip(ClipData.newPlainText("adb", c));
+        say(c + "\n(copied)");
+    }
+
     private boolean ready() {
-        if (!Shizuku.pingBinder()) { say("Shizuku cholche na. Age Shizuku start koro."); return false; }
-        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-            Shizuku.requestPermission(1);
-            return false;
-        }
-        return true;
+        if (System.currentTimeMillis() - file("alive").lastModified() < 5000) return true;
+        say("Service is not running. Run the ADB command.");
+        return false;
     }
 
-    private String sh(String cmd) {
-        try {
-            Method m = Shizuku.class.getDeclaredMethod("newProcess", String[].class, String[].class, String.class);
-            m.setAccessible(true);
-            Process p = (Process) m.invoke(null, new String[]{"sh", "-c", cmd + " 2>&1"}, null, null);
-            BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream()));
-            StringBuilder out = new StringBuilder();
-            for (String line; (line = in.readLine()) != null; ) out.append(line).append('\n');
-            int code = p.waitFor();
-            if (code != 0) say("FAILED (" + code + "): " + cmd);
-            return out.toString().trim();
-        } catch (Exception e) {
-            say("Error: " + e);
-            return "";
-        }
-    }
-
-    private void run(String cmd) {
-        String out = sh(cmd);
-        say("> " + cmd + (out.isEmpty() ? "" : "\n" + out));
+    private void send(String cmd) {
+        write("cmd", cmd + "\n");
+        say("Sent: " + cmd);
+        log.postDelayed(() -> {
+            try (BufferedReader r = new BufferedReader(new FileReader(file("log")))) {
+                for (String l; (l = r.readLine()) != null; ) say(l);
+            } catch (IOException e) { say("No reply from service"); }
+        }, 2500);
     }
 
     private void pickGame() {
@@ -139,56 +148,91 @@ public class MainActivity extends Activity {
 
     private void boost() {
         String pkg = prefs.getString("game", null);
-        if (pkg == null) { say("Age game select koro"); return; }
+        if (pkg == null) { say("Select a game first"); return; }
         if (!ready()) return;
         float max = 60;
         for (Display.Mode m : getWindowManager().getDefaultDisplay().getSupportedModes())
             max = Math.max(max, m.getRefreshRate());
-        int hz = Math.round(max);
-        new Thread(() -> {
-            if (!prefs.getBoolean("boosted", false)) {
-                prefs.edit().putBoolean("boosted", true)
-                    .putString("peak", sh("settings get system peak_refresh_rate"))
-                    .putString("min", sh("settings get system min_refresh_rate")).apply();
-            }
-            run("settings put system peak_refresh_rate " + hz);
-            run("settings put system min_refresh_rate " + hz);
-            run("cmd power set-fixed-performance-mode-enabled true");
-            run("cmd game mode performance " + pkg);
-            run("am kill-all");
+        send("boost " + pkg + " " + Math.round(max));
+        log.postDelayed(() -> {
             Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
-            if (launch != null) runOnUiThread(() -> startActivity(launch));
-        }).start();
+            if (launch != null) startActivity(launch);
+        }, 3000);
     }
 
     private void thermalOff() {
         if (!ready()) return;
         Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         int temp = bat == null ? 0 : bat.getIntExtra("temperature", 0) / 10;
-        if (temp >= 42) { say("Battery " + temp + "C. Age thanda hote dao."); return; }
+        if (temp >= 42) { say("Battery " + temp + "C. Let the phone cool down first."); return; }
         new AlertDialog.Builder(this).setTitle("Thermal OFF?")
-            .setMessage("Phone beshi gorom hote pare, battery-r khoti hote pare. Charge dite dite use koro na. Khela shesh-e Restore chapo.")
-            .setPositiveButton("ON", (d, w) -> new Thread(() -> run("cmd thermalservice override-status 0")).start())
+            .setMessage("The phone may overheat and the battery may be damaged. Do not use while charging. Tap Restore after playing.")
+            .setPositiveButton("ON", (d, w) -> send("thermal"))
             .setNegativeButton("Cancel", null).show();
     }
 
     private void restore() {
-        if (!ready()) return;
-        String pkg = prefs.getString("game", null);
-        new Thread(() -> {
-            if (prefs.getBoolean("boosted", false)) {
-                put("peak_refresh_rate", prefs.getString("peak", "null"));
-                put("min_refresh_rate", prefs.getString("min", "null"));
-                prefs.edit().putBoolean("boosted", false).apply();
-            }
-            run("cmd thermalservice reset");
-            run("cmd power set-fixed-performance-mode-enabled false");
-            if (pkg != null) run("cmd game mode standard " + pkg);
-        }).start();
+        if (ready()) send("restore " + prefs.getString("game", "none"));
     }
 
-    private void put(String key, String v) {
-        boolean none = v.isEmpty() || v.equals("null");
-        run(none ? "settings delete system " + key : "settings put system " + key + " " + v);
+    private static TextView hud;
+
+    private void toggleFps() {
+        android.view.WindowManager wm = (android.view.WindowManager)
+            getApplicationContext().getSystemService(WINDOW_SERVICE);
+        if (hud != null) {
+            wm.removeView(hud);
+            hud = null;
+            file("fps_on").delete();
+            return;
+        }
+        String pkg = prefs.getString("game", null);
+        if (pkg == null) { say("Select a game first"); return; }
+        if (!ready()) return;
+        if (!android.provider.Settings.canDrawOverlays(this)) {
+            send("overlay");
+            say("Granting overlay permission. Tap FPS Overlay again in 3 seconds.");
+            return;
+        }
+        write("fps_on", pkg + "\n");
+        TextView t = new TextView(getApplicationContext());
+        t.setText("FPS --");
+        t.setTextColor(0xFF4ADE80);
+        t.setTextSize(14);
+        t.setPadding(dp(10), dp(5), dp(10), dp(5));
+        t.setBackground(box(0xCC000000, 0xCC000000, 10));
+        android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(
+            -2, -2, android.view.WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, -3);
+        lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
+        lp.x = dp(40);
+        lp.y = dp(10);
+        t.setOnTouchListener(new android.view.View.OnTouchListener() {
+            float dx, dy;
+            public boolean onTouch(android.view.View v, android.view.MotionEvent e) {
+                if (e.getAction() == 0) { dx = e.getRawX() - lp.x; dy = e.getRawY() - lp.y; }
+                else if (e.getAction() == 2) {
+                    lp.x = (int) (e.getRawX() - dx);
+                    lp.y = (int) (e.getRawY() - dy);
+                    wm.updateViewLayout(v, lp);
+                }
+                return true;
+            }
+        });
+        wm.addView(t, lp);
+        hud = t;
+        File f = file("fps");
+        t.post(new Runnable() {
+            public void run() {
+                if (hud != t) return;
+                String v = "--";
+                try (BufferedReader r = new BufferedReader(new FileReader(f))) {
+                    String l = r.readLine();
+                    if (l != null && System.currentTimeMillis() - f.lastModified() < 4000) v = l;
+                } catch (IOException ignored) { }
+                t.setText("FPS " + v);
+                t.postDelayed(this, 1000);
+            }
+        });
     }
 }
